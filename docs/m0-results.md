@@ -1,0 +1,208 @@
+# M0 part A results (2026-12-18)
+
+Scope: workspace scaffold, embedded-preview extraction, EXIF, `loupe-bench`. Not covered here: RAW full decode
+(M0 step 4) and the GPUI spike (step 6).
+
+## Crates
+
+| Crate | Version | License | Use |
+|---|---|---|---|
+| `zune-jpeg` | 0.5.17 | MIT OR Apache-2.0 OR Zlib | JPEG decode, BGRA output, DCT-scaled decode (`decode_scaled_into`, `JpegScale` 1/8..7/8) |
+| `zune-core` | 0.5.5 | MIT OR Apache-2.0 OR Zlib | `ColorSpace::BGRA`, `DecoderOptions` |
+| `kamadak-exif` | 0.6.2 | BSD-2-Clause | EXIF (the one EXIF crate; `nom-exif` was not needed) |
+| `thiserror` | 2.0.21 | MIT OR Apache-2.0 | errors |
+| `libc` (bench, unix only) | 0.2.191 | MIT OR Apache-2.0 | `getrusage` for peak RSS |
+
+No crate has a C/C++ build script. Parsers for ARW (TIFF IFD0/IFD1) and RAF (header) are hand-written.
+
+Why kamadak-exif is enough: it parses ARW directly (`Reader::read_raw` on the first 4 MB of the file, so an 86 MB ARW
+costs ~2 ms), and RAF/JPG through the JPEG container. All fields matched exiftool on all 11 files, so the plan's
+fallback to `nom-exif` was not needed.
+
+## Decisions
+
+- RAF original size comes from the RAF CFA header (record 0x0111, `height, width` u16), because the EXIF inside the
+  RAF's JPEG describes the 1920x1280 preview. Matches exiftool `ImageSize` (6000x4000, the cropped size).
+- ARW original size is `PixelXDimension/PixelYDimension` (7952x5304); exiftool's raw `ImageSize` (8000x5320 on A7R II)
+  includes sensor margins and is not what the app shows.
+- Scaled decode picks the smallest of 1/8, 1/4, 3/8, 1/2, 5/8, 3/4, 7/8 whose long side is still `>= max_side`
+  (so a 320 px thumb of a 1616x1080 preview is 404x270; of a 6000x4000 JPG is 750x500).
+- Output is BGRA (checked: mean B/G/R of the X-T2 preview equals PIL's mean R/G/B reversed).
+- `kind_of`: RAF and JPEG by magic; a little-endian TIFF header counts as ARW only together with the `.arw`
+  extension (DNG/CR2 share that header). Unreadable files fall back to the extension.
+- Fixtures: 6 truncated CC0 files from raw.pixls.us (4.4 MB total) in `crates/media/tests/fixtures/`.
+
+## Bench: `~/Pictures/shutter-test` (real files, release build, M1 Pro, warm file cache)
+
+```
+file                   kind   preview B   open ms   full ms  thumb ms  exif ms    original  model          lens
+DSC01030.ARW           Arw       829500       1.1      12.1      13.0      2.8   7952x5304  DSC-RX1RM2     -
+    preview 1616x1080 @140962, thumb 404x270
+    verify preview: IDENTICAL (829500 B)
+    verify Model       match     ours=DSC-RX1RM2 exiftool=DSC-RX1RM2
+    verify Lens        match     ours=- exiftool=-
+    verify FocalLength match     ours=35 exiftool=35
+    verify Focal35     match     ours=35 exiftool=35
+    verify FNumber     match     ours=6.3 exiftool=6.3
+    verify Exposure    match     ours=1/1600 exiftool=0.000625
+    verify ISO         match     ours=200 exiftool=200
+    verify ExpBias     match     ours=0 exiftool=0
+    verify DateTime    match     ours=2018-12-04 09:11:03 exiftool=2018:12:04 09:11:03
+    verify Orientation match     ours=1 exiftool=1
+    verify Size        match     ours=7952x5304 exiftool=7952x5304
+DSCF0080.JPG           Jpeg    14131213       5.0     144.6     115.1      0.2   6000x4000  X100F          -
+    preview 6000x4000 @0, thumb 750x500
+    verify Model       match     ours=X100F exiftool=X100F
+    verify Lens        match     ours=- exiftool=-
+    verify FocalLength match     ours=23 exiftool=23
+    verify Focal35     match     ours=- exiftool=-
+    verify FNumber     match     ours=8 exiftool=8
+    verify Exposure    match     ours=1/100 exiftool=0.01
+    verify ISO         match     ours=1600 exiftool=1600
+    verify ExpBias     match     ours=0 exiftool=0
+    verify DateTime    match     ours=2017-07-07 18:18:39 exiftool=2017:07:07 18:18:39
+    verify Orientation match     ours=1 exiftool=1
+    verify Size        match     ours=6000x4000 exiftool=6000x4000
+DSCF0744.JPG           Jpeg    14833873       4.6     147.0     116.7      0.3   6000x4000  X100F          -
+    preview 6000x4000 @0, thumb 750x500
+    verify Model       match     ours=X100F exiftool=X100F
+    verify Lens        match     ours=- exiftool=-
+    verify FocalLength match     ours=23 exiftool=23
+    verify Focal35     match     ours=- exiftool=-
+    verify FNumber     match     ours=2 exiftool=2
+    verify Exposure    match     ours=1/450 exiftool=0.002222222222
+    verify ISO         match     ours=200 exiftool=200
+    verify ExpBias     match     ours=0 exiftool=0
+    verify DateTime    match     ours=2018-02-11 08:16:14 exiftool=2018:02:11 08:16:14
+    verify Orientation match     ours=1 exiftool=1
+    verify Size        match     ours=6000x4000 exiftool=6000x4000
+DSCF0744.RAF           Raf       896387       1.5       9.3       8.5      0.4   6000x4000  X100F          -
+    preview 1920x1280 @148, thumb 480x320
+    verify preview: IDENTICAL (896387 B)
+    verify Model       match     ours=X100F exiftool=X100F
+    verify Lens        match     ours=- exiftool=-
+    verify FocalLength match     ours=23 exiftool=23
+    verify Focal35     match     ours=- exiftool=-
+    verify FNumber     match     ours=2 exiftool=2
+    verify Exposure    match     ours=1/450 exiftool=0.002222222222
+    verify ISO         match     ours=200 exiftool=200
+    verify ExpBias     match     ours=0 exiftool=0
+    verify DateTime    match     ours=2018-02-11 08:16:14 exiftool=2018:02:11 08:16:14
+    verify Orientation match     ours=1 exiftool=1
+    verify Size        match     ours=6000x4000 exiftool=6000x4000
+DSCF0809.JPG           Jpeg    14761544       5.2     132.3     111.2      0.2   6000x4000  X-T2           XF10-24mmF4 R OIS
+    preview 6000x4000 @0, thumb 750x500
+    verify Model       match     ours=X-T2 exiftool=X-T2
+    verify Lens        match     ours=XF10-24mmF4 R OIS exiftool=XF10-24mmF4 R OIS
+    verify FocalLength match     ours=24 exiftool=24
+    verify Focal35     match     ours=36 exiftool=36
+    verify FNumber     match     ours=7.1 exiftool=7.1
+    verify Exposure    match     ours=1/8000 exiftool=0.000125
+    verify ISO         match     ours=2500 exiftool=2500
+    verify ExpBias     match     ours=-0.67 exiftool=-0.67
+    verify DateTime    match     ours=2018-03-03 10:10:37 exiftool=2018:03:03 10:10:37
+    verify Orientation match     ours=1 exiftool=1
+    verify Size        match     ours=6000x4000 exiftool=6000x4000
+peak RSS: 140 MB
+```
+
+## Bench: `~/Pictures/loupe-samples` (full raw.pixls.us files, CC0; sources in `SOURCES.txt` next to them)
+
+```
+file                   kind   preview B   open ms   full ms  thumb ms  exif ms    original  model          lens
+20170114_173532_TFW04723.RAF Raf       870725       0.4       9.8       8.6      0.3   6000x4000  X-T2           XF35mmF1.4 R
+    preview 1920x1280 @148, thumb 480x320
+    verify preview: IDENTICAL (870725 B)
+    verify Model       match     ours=X-T2 exiftool=X-T2
+    verify Lens        match     ours=XF35mmF1.4 R exiftool=XF35mmF1.4 R
+    verify FocalLength match     ours=35 exiftool=35
+    verify Focal35     match     ours=53 exiftool=53
+    verify FNumber     match     ours=2.8 exiftool=2.8
+    verify Exposure    match     ours=1/20 exiftool=0.05
+    verify ISO         match     ours=200 exiftool=200
+    verify ExpBias     match     ours=0 exiftool=0
+    verify DateTime    match     ours=2017-01-14 17:35:32 exiftool=2017:01:14 17:35:32
+    verify Orientation match     ours=1 exiftool=1
+    verify Size        match     ours=6000x4000 exiftool=6000x4000
+DSC00734.ARW           Arw       607280       1.5       6.7       6.5      2.1   5472x3648  DSC-RX100M3    -
+    preview 1616x1080 @137378, thumb 404x270
+    verify preview: IDENTICAL (607280 B)
+    verify Model       match     ours=DSC-RX100M3 exiftool=DSC-RX100M3
+    verify Lens        match     ours=- exiftool=-
+    verify FocalLength match     ours=8.8 exiftool=8.8
+    verify Focal35     match     ours=24 exiftool=24
+    verify FNumber     match     ours=2.8 exiftool=2.8
+    verify Exposure    match     ours=1/500 exiftool=0.002
+    verify ISO         match     ours=125 exiftool=125
+    verify ExpBias     match     ours=0.7 exiftool=0.7
+    verify DateTime    match     ours=2017-12-29 12:06:21 exiftool=2017:12:29 12:06:21
+    verify Orientation match     ours=1 exiftool=1
+    verify Size        match     ours=5472x3648 exiftool=5472x3648
+DSCF5760_x100f_lossless_compressed_raw_Temple.RAF Raf       859861       1.3       8.7       8.8      0.5   6000x4000  X100F          -
+    preview 1920x1280 @148, thumb 480x320
+    verify preview: IDENTICAL (859861 B)
+    verify Model       match     ours=X100F exiftool=X100F
+    verify Lens        match     ours=- exiftool=-
+    verify FocalLength match     ours=23 exiftool=23
+    verify Focal35     match     ours=- exiftool=-
+    verify FNumber     match     ours=5.6 exiftool=5.6
+    verify Exposure    match     ours=1/120 exiftool=0.008333333333
+    verify ISO         match     ours=200 exiftool=200
+    verify ExpBias     match     ours=0 exiftool=0
+    verify DateTime    match     ours=2017-11-09 09:33:52 exiftool=2017:11:09 09:33:52
+    verify Orientation match     ours=1 exiftool=1
+    verify Size        match     ours=6000x4000 exiftool=6000x4000
+RAW_SONY_RX10M3.ARW    Arw       773103       1.5       8.4       7.5      1.8   5472x3648  DSC-RX10M3     -
+    preview 1616x1080 @138914, thumb 404x270
+    verify preview: IDENTICAL (773103 B)
+    verify Model       match     ours=DSC-RX10M3 exiftool=DSC-RX10M3
+    verify Lens        match     ours=- exiftool=-
+    verify FocalLength match     ours=12.33 exiftool=12.33
+    verify Focal35     match     ours=34 exiftool=34
+    verify FNumber     match     ours=2.8 exiftool=2.8
+    verify Exposure    match     ours=1/200 exiftool=0.005
+    verify ISO         match     ours=100 exiftool=100
+    verify ExpBias     match     ours=0 exiftool=0
+    verify DateTime    match     ours=2017-02-19 15:24:50 exiftool=2017:02:19 15:24:50
+    verify Orientation match     ours=1 exiftool=1
+    verify Size        match     ours=5472x3648 exiftool=5472x3648
+a7r2_14-bit-compressed.ARW Arw       581688       1.4       7.1       6.2      2.0   7952x5304  ILCE-7RM2      FE 24-70mm F2.8 GM
+    preview 1616x1080 @146082, thumb 404x270
+    verify preview: IDENTICAL (581688 B)
+    verify Model       match     ours=ILCE-7RM2 exiftool=ILCE-7RM2
+    verify Lens        match     ours=FE 24-70mm F2.8 GM exiftool=FE 24-70mm F2.8 GM
+    verify FocalLength match     ours=51 exiftool=51
+    verify Focal35     match     ours=51 exiftool=51
+    verify FNumber     match     ours=13 exiftool=13
+    verify Exposure    match     ours=1/6 exiftool=0.1666666667
+    verify ISO         match     ours=100 exiftool=100
+    verify ExpBias     match     ours=0 exiftool=0
+    verify DateTime    match     ours=2017-04-06 18:44:38 exiftool=2017:04:06 18:44:38
+    verify Orientation match     ours=1 exiftool=1
+    verify Size        match     ours=7952x5304 exiftool=7952x5304
+peak RSS: 32 MB
+```
+
+Columns: `open ms` = find preview + read bytes; `full ms` = decode the whole preview; `thumb ms` = scaled decode to
+>= 320 px; `exif ms` = `read_info`.
+
+## exiftool verification
+
+- Preview bytes: **byte-identical** to `exiftool -b -PreviewImage` on the 7 full-size ARW/RAF files (2 user files: 1 ARW
+  and 1 RAF; 5 downloaded samples), and on the 6 truncated fixtures during development).
+- Fields (Model, LensModel, FocalLength, FocalLengthIn35mmFormat, FNumber, ExposureTime, ISO, ExposureCompensation,
+  DateTimeOriginal, Orientation, original size): **0 mismatches** over all 10 files of both folders (`grep -c MISMATCH`
+  = 0 for both runs). Cameras covered: A7R II, RX1R II (user ARW), RX10 III, RX100 III, X-T2 (RAF + JPG), X100F (RAF + JPG).
+- Lens is `-` (absent in EXIF) for the RX1R II, RX10 III, RX100 III and X100F, same as exiftool (fixed lenses).
+  Fuji X100F `FocalLengthIn35mmFormat` is also absent in both.
+- Exposure is compared numerically (ours `1/250` vs exiftool `0.004`) with 5% tolerance.
+
+## Notes
+
+- Opening a RAW preview costs 0.4-1.8 ms; the cost of a 1616x1080 / 1920x1280 full preview decode is 7-14 ms; 320 px
+  thumb 6-13 ms. Plain 24 MP JPGs are the slow case: ~115 ms for a 1/8 thumb (entropy decoding dominates),
+  ~145 ms full. Thumbnails of JPG-only shots will be the bottleneck of the grid, not RAW previews.
+- Peak RSS: 32 MB for the samples folder, 140 MB for shutter-test (14 MB JPGs + 24 MP decode).
+- Windows: `cargo check --workspace --target x86_64-pc-windows-msvc` passes; the bench prints `peak RSS: n/a` there.
+- Not tested: portrait (Orientation 6/8) files, none of the samples is rotated. Orientation transforms are covered by a
+  unit test on a synthetic 3x2 image.

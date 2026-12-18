@@ -1,0 +1,19 @@
+[package]
+name = "loupe-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "loupe-bench"
+path = "src/main.rs"
+
+[dependencies]
+loupe-media = { path = "../media" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

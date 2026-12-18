@@ -1,0 +1,299 @@
+//! `loupe-bench <dir> [--verify]`: times preview open, JPEG decode, thumb decode and EXIF on every
+//! ARW/RAF/JPG in a folder. `--verify` compares against `exiftool` (byte-exact preview + EXIF fields).
+
+#![allow(clippy::print_stdout, reason = "CLI tool, the table is the output")]
+#![allow(clippy::print_stderr, reason = "CLI tool")]
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Instant;
+
+use loupe_media::{
+    FileKind, ShotInfo, decode_jpeg, find_preview, kind_of, read_info, read_preview_bytes,
+};
+
+const THUMB_SIDE: u32 = 320;
+
+fn ms(t: Instant) -> f64 {
+    t.elapsed().as_secs_f64() * 1000.0
+}
+
+fn main() {
+    let mut dir = None;
+    let mut verify = false;
+    for a in std::env::args().skip(1) {
+        match a.as_str() {
+            "--verify" => verify = true,
+            _ => dir = Some(PathBuf::from(a)),
+        }
+    }
+    let Some(dir) = dir else {
+        eprintln!("usage: loupe-bench <dir> [--verify]");
+        std::process::exit(2);
+    };
+    let mut files: Vec<PathBuf> = match std::fs::read_dir(&dir) {
+        Ok(rd) => rd
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && kind_of(p) != FileKind::Other)
+            .collect(),
+        Err(e) => {
+            eprintln!("cannot read {}: {e}", dir.display());
+            std::process::exit(1);
+        }
+    };
+    files.sort();
+
+    println!(
+        "{:<22} {:<5} {:>10} {:>9} {:>9} {:>9} {:>8} {:>11}  {:<14} lens",
+        "file",
+        "kind",
+        "preview B",
+        "open ms",
+        "full ms",
+        "thumb ms",
+        "exif ms",
+        "original",
+        "model"
+    );
+    let mut failures = 0;
+    for path in &files {
+        if let Err(e) = bench_one(path, verify) {
+            println!("{:<22} ERROR {e}", name_of(path));
+            failures += 1;
+        }
+    }
+    match peak_rss_mb() {
+        Some(mb) => println!("peak RSS: {mb:.0} MB"),
+        None => println!("peak RSS: n/a"),
+    }
+    if failures > 0 {
+        std::process::exit(1);
+    }
+}
+
+fn name_of(p: &Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn bench_one(path: &Path, verify: bool) -> Result<(), String> {
+    let kind = kind_of(path);
+    let t = Instant::now();
+    let found = find_preview(path).map_err(|e| e.to_string())?;
+    let bytes = read_preview_bytes(path).map_err(|e| e.to_string())?;
+    let open = ms(t);
+
+    let t = Instant::now();
+    let full = decode_jpeg(&bytes, None).map_err(|e| e.to_string())?;
+    let full_ms = ms(t);
+
+    let t = Instant::now();
+    let thumb = decode_jpeg(&bytes, Some(THUMB_SIDE)).map_err(|e| e.to_string())?;
+    let thumb_ms = ms(t);
+
+    let t = Instant::now();
+    let info = read_info(path).map_err(|e| e.to_string())?;
+    let exif_ms = ms(t);
+
+    let orig = match (info.width, info.height) {
+        (Some(w), Some(h)) => format!("{w}x{h}"),
+        _ => "?".into(),
+    };
+    println!(
+        "{:<22} {:<5} {:>10} {:>9.1} {:>9.1} {:>9.1} {:>8.1} {:>11}  {:<14} {}",
+        name_of(path),
+        format!("{kind:?}"),
+        found.len,
+        open,
+        full_ms,
+        thumb_ms,
+        exif_ms,
+        orig,
+        info.model.as_deref().unwrap_or("?"),
+        info.lens.as_deref().unwrap_or("-"),
+    );
+    println!(
+        "    preview {}x{} @{}, thumb {}x{}",
+        full.width, full.height, found.offset, thumb.width, thumb.height
+    );
+    if verify {
+        verify_one(path, kind, &bytes, &info);
+    }
+    Ok(())
+}
+
+fn verify_one(path: &Path, kind: FileKind, bytes: &[u8], info: &ShotInfo) {
+    if matches!(kind, FileKind::Arw | FileKind::Raf) {
+        match Command::new("exiftool")
+            .args(["-b", "-PreviewImage"])
+            .arg(path)
+            .output()
+        {
+            Ok(out) if out.stdout == bytes => {
+                println!("    verify preview: IDENTICAL ({} B)", bytes.len())
+            }
+            Ok(out) => println!(
+                "    verify preview: MISMATCH (ours {} B, exiftool {} B)",
+                bytes.len(),
+                out.stdout.len()
+            ),
+            Err(e) => println!("    verify preview: exiftool failed: {e}"),
+        }
+    }
+    let out = Command::new("exiftool")
+        .args([
+            "-n",
+            "-s",
+            "-T",
+            "-Model",
+            "-LensModel",
+            "-FocalLength",
+            "-FocalLengthIn35mmFormat",
+            "-FNumber",
+            "-ExposureTime",
+            "-ISO",
+            "-ExposureCompensation",
+            "-DateTimeOriginal",
+            "-Orientation",
+            "-ExifImageWidth",
+            "-ExifImageHeight",
+            "-ImageSize",
+        ])
+        .arg(path)
+        .output();
+    let Ok(out) = out else {
+        println!("    verify exif: exiftool failed to start");
+        return;
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let f: Vec<&str> = text.trim_end_matches('\n').split('\t').collect();
+    if f.len() < 13 {
+        println!("    verify exif: unexpected exiftool output {text:?}");
+        return;
+    }
+    let num = |s: &str| s.parse::<f64>().ok();
+    let close = |a: Option<f64>, b: Option<f64>| match (a, b) {
+        (Some(a), Some(b)) => (a - b).abs() < 0.01,
+        (None, None) => true,
+        _ => false,
+    };
+    let opt = |s: &str| (s != "-").then(|| s.to_owned());
+    let exp_ours = info.exposure.as_deref().map(|s| match s.split_once('/') {
+        Some((n, d)) => n.parse::<f64>().unwrap_or(0.0) / d.parse::<f64>().unwrap_or(1.0),
+        None => s.parse().unwrap_or(0.0),
+    });
+    let exp_theirs = num(f[5]);
+    // RAF: the composite ImageSize is the cropped sensor size; others: the EXIF pixel size.
+    let size_theirs = if kind == FileKind::Raf || f[10] == "-" {
+        f[12].replace(' ', "x")
+    } else {
+        format!("{}x{}", f[10], f[11])
+    };
+    let size_ours = match (info.width, info.height) {
+        (Some(w), Some(h)) => Some(format!("{w}x{h}")),
+        _ => None,
+    };
+    let checks: Vec<(&str, bool, String, String)> = vec![
+        (
+            "Model",
+            info.model == opt(f[0]),
+            fmt(&info.model),
+            f[0].into(),
+        ),
+        ("Lens", info.lens == opt(f[1]), fmt(&info.lens), f[1].into()),
+        (
+            "FocalLength",
+            close(info.focal_mm.map(f64::from), num(f[2])),
+            fmt(&info.focal_mm),
+            f[2].into(),
+        ),
+        (
+            "Focal35",
+            close(info.focal_35mm.map(f64::from), num(f[3])),
+            fmt(&info.focal_35mm),
+            f[3].into(),
+        ),
+        (
+            "FNumber",
+            close(info.aperture.map(f64::from), num(f[4])),
+            fmt(&info.aperture),
+            f[4].into(),
+        ),
+        (
+            "Exposure",
+            match (exp_ours, exp_theirs) {
+                (Some(a), Some(b)) => (a - b).abs() / b.max(1e-9) < 0.05,
+                (None, None) => true,
+                _ => false,
+            },
+            fmt(&info.exposure),
+            f[5].into(),
+        ),
+        (
+            "ISO",
+            close(info.iso.map(f64::from), num(f[6])),
+            fmt(&info.iso),
+            f[6].into(),
+        ),
+        (
+            "ExpBias",
+            close(info.exposure_bias.map(f64::from), num(f[7])),
+            fmt(&info.exposure_bias),
+            f[7].into(),
+        ),
+        (
+            "DateTime",
+            info.taken_at.as_deref().map(|s| s.replace('-', ":")) == opt(f[8]),
+            fmt(&info.taken_at),
+            f[8].into(),
+        ),
+        (
+            "Orientation",
+            u32::from(info.orientation) == f[9].parse().unwrap_or(1),
+            info.orientation.to_string(),
+            f[9].into(),
+        ),
+        (
+            "Size",
+            size_ours.as_deref() == Some(size_theirs.as_str()),
+            fmt(&size_ours),
+            size_theirs,
+        ),
+    ];
+    for (name, ok, ours, theirs) in checks {
+        println!(
+            "    verify {name:<11} {}  ours={ours} exiftool={theirs}",
+            if ok { "match   " } else { "MISMATCH" }
+        );
+    }
+}
+
+fn fmt<T: std::fmt::Display>(v: &Option<T>) -> String {
+    v.as_ref().map_or_else(|| "-".into(), ToString::to_string)
+}
+
+#[cfg(unix)]
+fn peak_rss_mb() -> Option<f64> {
+    let mut slot = std::mem::MaybeUninit::<libc::rusage>::uninit();
+    // SAFETY: `getrusage` fully initialises the struct behind the pointer when it returns 0.
+    let rc = unsafe { libc::getrusage(libc::RUSAGE_SELF, slot.as_mut_ptr()) };
+    if rc != 0 {
+        return None;
+    }
+    // SAFETY: rc == 0 above, so the struct is initialised.
+    let usage = unsafe { slot.assume_init() };
+    let raw = usage.ru_maxrss as f64;
+    // macOS reports bytes, Linux kilobytes.
+    Some(if cfg!(target_os = "macos") {
+        raw / 1048576.0
+    } else {
+        raw / 1024.0
+    })
+}
+
+#[cfg(not(unix))]
+fn peak_rss_mb() -> Option<f64> {
+    None
+}
