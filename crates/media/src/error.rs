@@ -12,6 +12,9 @@ pub enum MediaError {
     Decode(String),
     #[error("EXIF error: {0}")]
     Exif(String),
+    /// The build lacks what this file needs (e.g. RAW decode without the `raw-decode` feature).
+    #[error("unsupported: {0}")]
+    Unsupported(&'static str),
     /// The caller set the cancel flag.
     #[error("cancelled")]
     Cancelled,

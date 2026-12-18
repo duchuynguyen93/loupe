@@ -199,3 +199,14 @@ fn info_from_exif(exif: &Exif) -> ShotInfo {
         orientation: uint(exif, Tag::Orientation).map_or(1, |v| v as u16),
     }
 }
+
+/// The IFD1 (EXIF) thumbnail JPEG of a JPEG prefix, if the file carries one.
+pub(crate) fn exif_thumbnail(bytes: &[u8]) -> Option<Vec<u8>> {
+    let exif = exif_from_jpeg(bytes).ok()?;
+    let get = |tag| exif.get_field(tag, In::THUMBNAIL)?.value.get_uint(0);
+    let start = usize::try_from(get(Tag::JPEGInterchangeFormat)?).ok()?;
+    let len = usize::try_from(get(Tag::JPEGInterchangeFormatLength)?).ok()?;
+    // Offsets are relative to the TIFF header, which is where `buf()` starts.
+    let end = start.checked_add(len)?;
+    exif.buf().get(start..end).map(<[u8]>::to_vec)
+}

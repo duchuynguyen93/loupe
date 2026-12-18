@@ -21,3 +21,6 @@ rayon = { version = "1", optional = true }
 default = ["raw-decode"]
 # Full RAW decode via rawler (LGPL-2.1, see THIRD-PARTY.md).
 raw-decode = ["dep:rawler", "dep:rayon"]
+
+[dev-dependencies]
+jpeg-encoder = "0.7.1"
