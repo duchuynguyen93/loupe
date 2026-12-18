@@ -17,6 +17,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
       - run: cargo build -p loupe-bench --release
+      - run: cargo build -p loupe-app --example big_image_spike --release
 
   windows:
     runs-on: windows-latest
@@ -26,12 +27,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
       - run: cargo build -p loupe-bench --release
+      - run: cargo build -p loupe-app --example big_image_spike --release
       - name: Collect artifact files
         if: always()
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item target/release/loupe-bench.exe dist/ -ErrorAction SilentlyContinue
+          Copy-Item target/release/examples/big_image_spike.exe dist/ -ErrorAction SilentlyContinue
       - uses: actions/upload-artifact@v4
         if: always()
         with:
