@@ -38,3 +38,33 @@ Rotated files come out portrait (w < h) in screen, thumb and full.
   folders feels slow.
 - Thumbnail path covered by unit tests with synthetic JPEGs (EXIF IFD1 thumbnail used / too small / absent);
   `load_full` RAW is covered by this bench run only (fixtures are truncated).
+
+
+# M1b results (2026-12-18)
+
+## Built
+`crates/ui` (theme tokens incl. `image_bg`, button, icon; copied from Timbre @7f21409), `crates/app` (lib `loupe`):
+`viewer.rs` (state, open, input), `jobs.rs` (screen/full/thumb jobs), `stage.rs` (zoom geometry + drawing),
+`filmstrip.rs` (own scroll offset, only visible cells rendered, LRU 300 thumbs), `info_panel.rs`, `scan.rs`,
+`texts.rs` (vi/en), `mem.rs`. Icons come from gpui-kit's bundled Lucide set; Inter is embedded (OFL).
+- Screen cache = exactly `prefetch_plan`, max 2 loads in flight, stale results dropped, evicted -> `cx.drop_image`.
+- Full: 300 ms dwell, `FullSlot`, one image held, cancel flag on navigation, late results for the current shot accepted.
+- Fit never upscales beyond 100%; fit box is explicit. Zoom resets to fit on navigation.
+- Thumbs load only when no screen load is in flight (lower priority), max 2 at once.
+
+## Keys
+Left/Right/Home/End, Z/Space/click (100% at pointer), wheel zoom, drag pan, I, Tab, F, Esc, Ctrl/Cmd+O.
+
+## Verification
+- fmt, clippy `-D warnings`, `cargo test --workspace`, Windows cross-check: see the hand-off report.
+- Footprint, `--auto-cycle 200 --debug-footprint` on a 34-file RAW folder (macOS `phys_footprint`):
+  start 18 MB, nav 25: 329, 50: 457, 100: 593, 150: 620, 200: 620 MB. Flat after step 100.
+  CAVEAT: the Mac was at the lock screen during the run, so frames were probably not drawn and GPU textures not
+  uploaded; the GPU side of the check is not proven.
+- Screenshots: NOT taken. The Mac session was locked (screencapture returned a black frame, then the login
+  screen), so no window could be captured. Nothing about the on-screen look is verified.
+
+## Known issues
+- Tab / key handling, wheel direction, click-vs-drag and drag-and-drop were not exercised by a human.
+- A paired-JPG/RAW full load starts after every 300 ms dwell even in fit mode (as specified); a 42 MP RAW costs
+  ~0.5 s CPU and up to ~2 GB transient memory each time.
