@@ -37,6 +37,7 @@ pub struct ShotInfo {
 
 /// Bytes of an ARW prefix to parse. Sony keeps IFD0 + ExifIFD + MakerNote within the first MBs.
 const ARW_PREFIX: u64 = 4 << 20;
+const ARW_PREFIX_RETRY: u64 = 32 << 20;
 /// A JPEG's EXIF lives in APP1 right after SOI (<= 64 KiB per segment); header scan needs a bit more.
 const JPEG_PREFIX: u64 = 512 << 10;
 
@@ -45,8 +46,13 @@ pub fn read_info(path: &Path) -> Result<ShotInfo, MediaError> {
     let mut file = File::open(path)?;
     match kind_of(path) {
         FileKind::Arw => {
-            let buf = read_prefix(&mut file, ARW_PREFIX)?;
-            let exif = Reader::new().read_raw(buf).map_err(exif_err)?;
+            // A body that keeps EXIF past the first MBs gets one retry with a larger prefix.
+            let exif = match Reader::new().read_raw(read_prefix(&mut file, ARW_PREFIX)?) {
+                Ok(exif) => exif,
+                Err(_) => Reader::new()
+                    .read_raw(read_prefix(&mut file, ARW_PREFIX_RETRY)?)
+                    .map_err(exif_err)?,
+            };
             Ok(info_from_exif(&exif))
         }
         FileKind::Raf => {
@@ -115,7 +121,7 @@ fn raf_cropped_size(file: &mut File) -> Result<(Option<u32>, Option<u32>), Media
         let tag = u16::from_be_bytes([cfa[pos], cfa[pos + 1]]);
         let size = usize::from(u16::from_be_bytes([cfa[pos + 2], cfa[pos + 3]]));
         let data = cfa.get(pos + 4..pos + 4 + size).unwrap_or_default();
-        if tag == 0x0111 && size >= 4 {
+        if tag == 0x0111 && data.len() >= 4 {
             let h = u32::from(u16::from_be_bytes([data[0], data[1]]));
             let w = u32::from(u16::from_be_bytes([data[2], data[3]]));
             return Ok((Some(w), Some(h)));
