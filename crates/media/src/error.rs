@@ -12,4 +12,7 @@ pub enum MediaError {
     Decode(String),
     #[error("EXIF error: {0}")]
     Exif(String),
+    /// The caller set the cancel flag.
+    #[error("cancelled")]
+    Cancelled,
 }

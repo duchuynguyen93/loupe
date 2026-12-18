@@ -7,6 +7,8 @@ mod exif;
 mod kind;
 mod orient;
 mod preview;
+#[cfg(feature = "raw-decode")]
+mod raw;
 
 pub use decode::{Bgra, decode_jpeg, jpeg_dimensions};
 pub use error::MediaError;
@@ -14,3 +16,5 @@ pub use exif::{ShotInfo, jpeg_orientation, read_info};
 pub use kind::{FileKind, kind_of};
 pub use orient::{Orientation, apply_orientation};
 pub use preview::{EmbeddedJpeg, find_preview, read_preview_bytes};
+#[cfg(feature = "raw-decode")]
+pub use raw::decode_raw_full;

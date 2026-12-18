@@ -1,5 +1,6 @@
 //! `loupe-bench <dir> [--verify]`: times preview open, JPEG decode, thumb decode and EXIF on every
 //! ARW/RAF/JPG in a folder. `--verify` compares against `exiftool` (byte-exact preview + EXIF fields).
+//! `--raw` also times full RAW decode; `--raw-png <outdir>` (implies `--raw`) writes preview-vs-RAW PNGs.
 
 #![allow(clippy::print_stdout, reason = "CLI tool, the table is the output")]
 #![allow(clippy::print_stderr, reason = "CLI tool")]
@@ -8,8 +9,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
+use std::sync::atomic::AtomicBool;
+
 use loupe_media::{
-    FileKind, ShotInfo, decode_jpeg, find_preview, kind_of, read_info, read_preview_bytes,
+    Bgra, FileKind, ShotInfo, decode_jpeg, decode_raw_full, find_preview, kind_of, read_info,
+    read_preview_bytes,
 };
 
 const THUMB_SIDE: u32 = 320;
@@ -21,14 +25,26 @@ fn ms(t: Instant) -> f64 {
 fn main() {
     let mut dir = None;
     let mut verify = false;
-    for a in std::env::args().skip(1) {
+    let mut raw = false;
+    let mut raw_png: Option<PathBuf> = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
         match a.as_str() {
             "--verify" => verify = true,
+            "--raw" => raw = true,
+            "--raw-png" => {
+                raw = true;
+                raw_png = args.next().map(PathBuf::from);
+                if raw_png.is_none() {
+                    eprintln!("--raw-png needs an output directory");
+                    std::process::exit(2);
+                }
+            }
             _ => dir = Some(PathBuf::from(a)),
         }
     }
     let Some(dir) = dir else {
-        eprintln!("usage: loupe-bench <dir> [--verify]");
+        eprintln!("usage: loupe-bench <dir> [--verify] [--raw] [--raw-png <outdir>]");
         std::process::exit(2);
     };
     let mut files: Vec<PathBuf> = match std::fs::read_dir(&dir) {
@@ -66,6 +82,9 @@ fn main() {
     match peak_rss_mb() {
         Some(mb) => println!("peak RSS: {mb:.0} MB"),
         None => println!("peak RSS: n/a"),
+    }
+    if raw {
+        failures += raw_section(&files, raw_png.as_deref());
     }
     if failures > 0 {
         std::process::exit(1);
@@ -296,4 +315,126 @@ fn peak_rss_mb() -> Option<f64> {
 #[cfg(not(unix))]
 fn peak_rss_mb() -> Option<f64> {
     None
+}
+
+/// Times `decode_raw_full` on every ARW/RAF and optionally writes comparison PNGs.
+/// Returns the number of failures.
+fn raw_section(files: &[PathBuf], png_dir: Option<&Path>) -> u32 {
+    println!();
+    println!(
+        "{:<52} {:>9} {:>11} {:>7} {:>10}",
+        "raw file", "full ms", "size", "MP", "RSS MB"
+    );
+    if let Some(d) = png_dir
+        && let Err(e) = std::fs::create_dir_all(d)
+    {
+        eprintln!("cannot create {}: {e}", d.display());
+        return 1;
+    }
+    let cancel = AtomicBool::new(false);
+    let mut failures = 0;
+    for path in files {
+        if !matches!(kind_of(path), FileKind::Arw | FileKind::Raf) {
+            continue;
+        }
+        let t = Instant::now();
+        let img = match decode_raw_full(path, &cancel) {
+            Ok(i) => i,
+            Err(e) => {
+                println!("{:<52} ERROR {e}", name_of(path));
+                failures += 1;
+                continue;
+            }
+        };
+        let took = ms(t);
+        println!(
+            "{:<52} {:>9.0} {:>11} {:>7.1} {:>10}",
+            name_of(path),
+            took,
+            format!("{}x{}", img.width, img.height),
+            f64::from(img.width) * f64::from(img.height) / 1e6,
+            peak_rss_mb().map_or_else(|| "n/a".into(), |m| format!("{m:.0}")),
+        );
+        if let Some(dir) = png_dir
+            && let Err(e) = write_pngs(path, &img, dir, files)
+        {
+            println!("    png error: {e}");
+            failures += 1;
+        }
+    }
+    failures
+}
+
+fn to_rgba_image(img: &Bgra) -> Result<image::RgbaImage, String> {
+    let mut rgba = img.data.clone();
+    for px in rgba.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    image::RgbaImage::from_raw(img.width, img.height, rgba)
+        .ok_or("bad buffer size")
+        .map_err(String::from)
+}
+
+/// Left: embedded preview. Right: RAW decode scaled to the preview size.
+fn write_pngs(path: &Path, raw: &Bgra, dir: &Path, files: &[PathBuf]) -> Result<(), String> {
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let bytes = read_preview_bytes(path).map_err(|e| e.to_string())?;
+    let preview = decode_jpeg(&bytes, None).map_err(|e| e.to_string())?;
+    let left = to_rgba_image(&preview)?;
+    let right = image::imageops::resize(
+        &to_rgba_image(raw)?,
+        preview.width,
+        preview.height,
+        image::imageops::FilterType::Triangle,
+    );
+    let mut canvas = image::RgbaImage::new(preview.width * 2, preview.height);
+    image::imageops::replace(&mut canvas, &left, 0, 0);
+    image::imageops::replace(&mut canvas, &right, i64::from(preview.width), 0);
+    let out = dir.join(format!("{stem}_preview-vs-raw.png"));
+    canvas.save(&out).map_err(|e| e.to_string())?;
+    println!("    wrote {}", out.display());
+
+    // 100% crop next to the paired JPG (same stem, .JPG/.jpg), if there is one.
+    let pair = files.iter().find(|p| {
+        kind_of(p) == FileKind::Jpeg
+            && p.file_stem() == path.file_stem()
+            && p.parent() == path.parent()
+    });
+    if let Some(jpg_path) = pair {
+        let jpg_bytes = std::fs::read(jpg_path).map_err(|e| e.to_string())?;
+        let jpg = decode_jpeg(&jpg_bytes, None).map_err(|e| e.to_string())?;
+        let (cw, ch) = (
+            1000.min(raw.width).min(jpg.width),
+            700.min(raw.height).min(jpg.height),
+        );
+        let crop = |img: &Bgra| -> Result<image::RgbaImage, String> {
+            let full = to_rgba_image(img)?;
+            Ok(image::imageops::crop_imm(
+                &full,
+                (img.width - cw) / 2,
+                (img.height - ch) / 2,
+                cw,
+                ch,
+            )
+            .to_image())
+        };
+        let (a, b) = (crop(raw)?, crop(&jpg)?);
+        let mut canvas = image::RgbaImage::new(cw * 2, ch);
+        image::imageops::replace(&mut canvas, &a, 0, 0);
+        image::imageops::replace(&mut canvas, &b, i64::from(cw), 0);
+        let out = dir.join(format!("{stem}_crop100_raw-vs-jpg.png"));
+        canvas.save(&out).map_err(|e| e.to_string())?;
+        println!(
+            "    wrote {} (raw {}x{}, jpg {}x{})",
+            out.display(),
+            raw.width,
+            raw.height,
+            jpg.width,
+            jpg.height
+        );
+    }
+    Ok(())
 }
