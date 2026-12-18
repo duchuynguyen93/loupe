@@ -22,3 +22,7 @@ loupe-media = { path = "../media" }
 gpui-kit = "=0.9.0"
 # Same major as gpui-pre's `image`; only needed to build `image::Frame` for `RenderImage`.
 image = { version = "0.25", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# `proc_pid_rusage` (phys_footprint) for the memory spike.
+libc = "0.2"

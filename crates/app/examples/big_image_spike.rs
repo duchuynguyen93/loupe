@@ -1,6 +1,6 @@
 //! M0 spike: can GPUI show a 42 MP image, toggle fit/100%, pan, and browse a folder without leaking?
 //!
-//! `cargo run -p loupe-app --release --example big_image_spike -- <file-or-dir> [--auto-cycle N] [--start-100]`
+//! `cargo run -p loupe-app --release --example big_image_spike -- <file-or-dir> [--auto-cycle N] [--start-100] [--no-drop] [--full-jpeg]`
 //!
 //! Keys: Z/Space fit <-> 100%, drag to pan, Left/Right browse previews of the folder.
 //! A single RAW file argument also decodes the RAW fully on a background thread and swaps it in.
@@ -14,10 +14,25 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui_kit::*;
-use loupe_media::{Bgra, FileKind, decode_jpeg, decode_raw_full, kind_of, read_preview_bytes};
+use loupe_media::{
+    Bgra, FileKind, Orientation, apply_orientation, decode_jpeg, decode_raw_full, kind_of,
+    read_info, read_preview_bytes,
+};
 
 const PREVIEW_MAX_SIDE: u32 = 2560;
 const KEEP_RADIUS: usize = 2;
+
+/// `--no-drop`: skip `cx.drop_image` on eviction (control for the memory test).
+static NO_DROP: AtomicBool = AtomicBool::new(false);
+/// `--full-jpeg`: decode JPEGs at full size instead of `PREVIEW_MAX_SIDE` (stresses ~96 MB textures).
+static FULL_JPEG: AtomicBool = AtomicBool::new(false);
+
+/// EXIF orientation of the file itself (the embedded Sony preview JPEG carries none).
+fn orientation_of(path: &Path) -> Orientation {
+    read_info(path).map_or(Orientation::Normal, |i| {
+        Orientation::from_exif(i.orientation)
+    })
+}
 
 struct Args {
     target: PathBuf,
@@ -34,6 +49,8 @@ fn parse_args() -> Args {
         match a.as_str() {
             "--auto-cycle" => auto_cycle = it.next().and_then(|n| n.parse().ok()),
             "--start-100" => start_100 = true,
+            "--no-drop" => NO_DROP.store(true, Ordering::Relaxed),
+            "--full-jpeg" => FULL_JPEG.store(true, Ordering::Relaxed),
             _ => target = Some(PathBuf::from(a)),
         }
     }
@@ -58,11 +75,13 @@ fn load_preview(path: &Path) -> Option<(Bgra, String)> {
     let t = Instant::now();
     let bgra = if kind_of(path) == FileKind::Jpeg {
         let bytes = std::fs::read(path).ok()?;
-        decode_jpeg(&bytes, Some(PREVIEW_MAX_SIDE)).ok()?
+        let max_side = (!FULL_JPEG.load(Ordering::Relaxed)).then_some(PREVIEW_MAX_SIDE);
+        decode_jpeg(&bytes, max_side).ok()?
     } else {
         let bytes = read_preview_bytes(path).ok()?;
         decode_jpeg(&bytes, None).ok()?
     };
+    let bgra = apply_orientation(bgra, orientation_of(path));
     let label = format!(
         "preview {}x{} in {:.0} ms",
         bgra.width,
@@ -151,7 +170,9 @@ impl Spike {
         for k in evict {
             if let Some(s) = self.previews.remove(&k) {
                 // Frees the texture in the GPU sprite atlas (App::drop_image -> Window::drop_image).
-                cx.drop_image(s.image, Some(window));
+                if !NO_DROP.load(Ordering::Relaxed) {
+                    cx.drop_image(s.image, Some(window));
+                }
             }
         }
         for i in wanted {
@@ -215,7 +236,8 @@ impl Spike {
         self.full_cancel = Some(Arc::clone(&cancel));
         let task = cx.background_executor().spawn(async move {
             let t = Instant::now();
-            let r = decode_raw_full(&path, &cancel);
+            let r = decode_raw_full(&path, &cancel)
+                .map(|img| apply_orientation(img, orientation_of(&path)));
             (r, t.elapsed().as_secs_f64() * 1000.0)
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -308,7 +330,18 @@ impl Render for Spike {
                         .h(px(h)),
                 );
             } else {
-                stage = stage.child(img(source).size_full().object_fit(ObjectFit::Contain));
+                // Explicit fit box: `size_full` + `ObjectFit::Contain` renders a portrait image
+                // cover-style (cropped) in a landscape window in gpui-pre 0.3.11.
+                let k = (vw / s.width as f32).min(vh / s.height as f32);
+                let (w, h) = (s.width as f32 * k, s.height as f32 * k);
+                stage = stage.child(
+                    img(source)
+                        .absolute()
+                        .left(px((vw - w) / 2.0))
+                        .top(px((vh - h) / 2.0))
+                        .w(px(w))
+                        .h(px(h)),
+                );
             }
         }
         stage = stage.child(
@@ -389,6 +422,40 @@ fn rss_mb() -> Option<u64> {
     Some(kb / 1024)
 }
 
+/// macOS `phys_footprint` (includes GPU/IOSurface memory that RSS can miss), in MB.
+#[cfg(target_os = "macos")]
+fn footprint_mb() -> Option<u64> {
+    let mut info = std::mem::MaybeUninit::<libc::rusage_info_v2>::uninit();
+    // SAFETY: `proc_pid_rusage` writes a `rusage_info_v2` through the pointer when it returns 0;
+    // the pointer cast matches the C API (`rusage_info_t` is `void *`).
+    let rc = unsafe {
+        libc::proc_pid_rusage(
+            std::process::id().cast_signed(),
+            libc::RUSAGE_INFO_V2,
+            info.as_mut_ptr().cast(),
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    // SAFETY: rc == 0, so the struct is initialised.
+    let info = unsafe { info.assume_init() };
+    Some(info.ri_phys_footprint / 1_048_576)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn footprint_mb() -> Option<u64> {
+    None
+}
+
+fn mem_line() -> String {
+    format!(
+        "RSS {} MB, footprint {} MB",
+        rss_mb().unwrap_or(0),
+        footprint_mb().unwrap_or(0)
+    )
+}
+
 fn main() {
     let args = parse_args();
     let (files, idx, single_raw) = if args.target.is_dir() {
@@ -445,7 +512,7 @@ fn main() {
         };
         cx.activate(true);
         if let Some(total) = auto_cycle {
-            eprintln!("auto-cycle {total}: start RSS {} MB", rss_mb().unwrap_or(0));
+            eprintln!("auto-cycle {total}: start {}", mem_line());
             cx.spawn(async move |cx| {
                 let mut done = 0;
                 let mut waited = 0;
@@ -467,14 +534,14 @@ fn main() {
                     if ready {
                         done += 1;
                         waited = 0;
-                        if done % 50 == 0 {
-                            eprintln!("step {done}: RSS {} MB", rss_mb().unwrap_or(0));
+                        if done % 25 == 0 {
+                            eprintln!("step {done}: {}", mem_line());
                         }
                     } else {
                         waited += 1;
                     }
                 }
-                eprintln!("auto-cycle done: RSS {} MB", rss_mb().unwrap_or(0));
+                eprintln!("auto-cycle done: {}", mem_line());
                 cx.update(|cx| cx.quit());
             })
             .detach();
