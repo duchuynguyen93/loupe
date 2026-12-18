@@ -17,12 +17,14 @@ name = "loupe"
 path = "src/main.rs"
 
 [dependencies]
+loupe-core = { path = "../core" }
 loupe-media = { path = "../media" }
+loupe-ui = { path = "../ui" }
 # Pinned gpui-kit =0.9.0 (gpui-pre 0.3.11); 0.9.1 pulls gpui-pre 0.3.12.
 gpui-kit = "=0.9.0"
 # Same major as gpui-pre's `image`; only needed to build `image::Frame` for `RenderImage`.
 image = { version = "0.25", default-features = false }
 
-[target.'cfg(target_os = "macos")'.dev-dependencies]
-# `proc_pid_rusage` (phys_footprint) for the memory spike.
+[target.'cfg(target_os = "macos")'.dependencies]
+# `proc_pid_rusage` (phys_footprint) for `--debug-footprint`.
 libc = "0.2"

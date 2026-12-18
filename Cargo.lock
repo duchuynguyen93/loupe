@@ -3730,7 +3730,9 @@ dependencies = [
  "gpui-kit",
  "image",
  "libc",
+ "loupe-core",
  "loupe-media",
+ "loupe-ui",
 ]
 
 [[package]]
