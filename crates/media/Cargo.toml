@@ -14,8 +14,10 @@ zune-core = "0.5"
 zune-jpeg = "0.5"
 kamadak-exif = "0.6"
 rawler = { version = "0.8", optional = true }
+# Already in the tree through rawler; used to apply tone LUTs in parallel.
+rayon = { version = "1", optional = true }
 
 [features]
 default = ["raw-decode"]
 # Full RAW decode via rawler (LGPL-2.1, see THIRD-PARTY.md).
-raw-decode = ["dep:rawler"]
+raw-decode = ["dep:rawler", "dep:rayon"]

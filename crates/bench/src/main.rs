@@ -12,8 +12,8 @@ use std::time::Instant;
 use std::sync::atomic::AtomicBool;
 
 use loupe_media::{
-    Bgra, FileKind, ShotInfo, decode_jpeg, decode_raw_full, find_preview, kind_of, read_info,
-    read_preview_bytes,
+    Bgra, FileKind, ShotInfo, ToneMode, apply_luts, decode_jpeg, decode_raw_full, find_preview,
+    kind_of, read_info, read_preview_bytes, tone_luts,
 };
 
 const THUMB_SIDE: u32 = 320;
@@ -375,7 +375,18 @@ fn to_rgba_image(img: &Bgra) -> Result<image::RgbaImage, String> {
         .map_err(String::from)
 }
 
-/// Left: embedded preview. Right: RAW decode scaled to the preview size.
+/// Downscales `img` to `w` x `h`.
+fn shrink(img: &Bgra, w: u32, h: u32) -> Result<image::RgbaImage, String> {
+    Ok(image::imageops::resize(
+        &to_rgba_image(img)?,
+        w,
+        h,
+        image::imageops::FilterType::Triangle,
+    ))
+}
+
+/// 4 panels at preview size: preview | raw | raw + Luma tone match | raw + PerChannel tone match.
+/// Also times tone matching (LUT build + apply) on the full-size image.
 fn write_pngs(path: &Path, raw: &Bgra, dir: &Path, files: &[PathBuf]) -> Result<(), String> {
     let stem = path
         .file_stem()
@@ -383,19 +394,71 @@ fn write_pngs(path: &Path, raw: &Bgra, dir: &Path, files: &[PathBuf]) -> Result<
         .unwrap_or_default();
     let bytes = read_preview_bytes(path).map_err(|e| e.to_string())?;
     let preview = decode_jpeg(&bytes, None).map_err(|e| e.to_string())?;
-    let left = to_rgba_image(&preview)?;
-    let right = image::imageops::resize(
-        &to_rgba_image(raw)?,
-        preview.width,
-        preview.height,
-        image::imageops::FilterType::Triangle,
-    );
-    let mut canvas = image::RgbaImage::new(preview.width * 2, preview.height);
-    image::imageops::replace(&mut canvas, &left, 0, 0);
-    image::imageops::replace(&mut canvas, &right, i64::from(preview.width), 0);
+
+    let mut timings = Vec::new();
+    let mut panels = vec![
+        to_rgba_image(&preview)?,
+        shrink(raw, preview.width, preview.height)?,
+    ];
+    for (name, mode) in [
+        ("luma", ToneMode::Luma),
+        ("per-channel", ToneMode::PerChannel),
+    ] {
+        // Time on a full-size copy (the copy itself is not timed).
+        let mut full = raw.clone();
+        let t = Instant::now();
+        let luts = tone_luts(&full, &preview, mode);
+        let luts_ms = ms(t);
+        let t = Instant::now();
+        apply_luts(&mut full, &luts);
+        timings.push(format!(
+            "{name}: luts {luts_ms:.0} ms + apply {:.0} ms",
+            ms(t)
+        ));
+        panels.push(shrink(&full, preview.width, preview.height)?);
+    }
+    println!("    tone {}", timings.join(", "));
+    let mut canvas = image::RgbaImage::new(preview.width * 4, preview.height);
+    for (i, p) in (0i64..).zip(&panels) {
+        image::imageops::replace(&mut canvas, p, i * i64::from(preview.width), 0);
+    }
     let out = dir.join(format!("{stem}_preview-vs-raw.png"));
     canvas.save(&out).map_err(|e| e.to_string())?;
     println!("    wrote {}", out.display());
+
+    // 100% centre crop: rawler (Luma tone match) next to Apple's decode, if `<stem>_apple.png`
+    // was put in the output dir (made with `sips`).
+    let apple_path = dir.join(format!("{stem}_apple.png"));
+    if apple_path.exists() {
+        let apple = image::open(&apple_path)
+            .map_err(|e| e.to_string())?
+            .to_rgba8();
+        let mut toned = raw.clone();
+        let luts = tone_luts(&toned, &preview, ToneMode::Luma);
+        apply_luts(&mut toned, &luts);
+        let mine = to_rgba_image(&toned)?;
+        let (cw, ch) = (
+            1000.min(mine.width()).min(apple.width()),
+            700.min(mine.height()).min(apple.height()),
+        );
+        let crop = |im: &image::RgbaImage| {
+            image::imageops::crop_imm(im, (im.width() - cw) / 2, (im.height() - ch) / 2, cw, ch)
+                .to_image()
+        };
+        let mut canvas = image::RgbaImage::new(cw * 2, ch);
+        image::imageops::replace(&mut canvas, &crop(&mine), 0, 0);
+        image::imageops::replace(&mut canvas, &crop(&apple), i64::from(cw), 0);
+        let out = dir.join(format!("{stem}_crop100_rawler-vs-apple.png"));
+        canvas.save(&out).map_err(|e| e.to_string())?;
+        println!(
+            "    wrote {} (rawler {}x{}, apple {}x{})",
+            out.display(),
+            mine.width(),
+            mine.height(),
+            apple.width(),
+            apple.height()
+        );
+    }
 
     // 100% crop next to the paired JPG (same stem, .JPG/.jpg), if there is one.
     let pair = files.iter().find(|p| {

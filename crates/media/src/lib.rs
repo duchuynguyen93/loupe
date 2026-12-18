@@ -9,6 +9,8 @@ mod orient;
 mod preview;
 #[cfg(feature = "raw-decode")]
 mod raw;
+#[cfg(feature = "raw-decode")]
+mod tone;
 
 pub use decode::{Bgra, decode_jpeg, jpeg_dimensions};
 pub use error::MediaError;
@@ -18,3 +20,5 @@ pub use orient::{Orientation, apply_orientation};
 pub use preview::{EmbeddedJpeg, find_preview, read_preview_bytes};
 #[cfg(feature = "raw-decode")]
 pub use raw::decode_raw_full;
+#[cfg(feature = "raw-decode")]
+pub use tone::{ToneMode, apply_luts, tone_luts};
