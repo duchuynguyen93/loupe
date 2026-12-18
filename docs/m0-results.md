@@ -32,11 +32,14 @@ fallback to `nom-exif` was not needed.
   extension (DNG/CR2 share that header). Unreadable files fall back to the extension.
 - Fixtures: 6 truncated CC0 files from raw.pixls.us (4.4 MB total) in `crates/media/tests/fixtures/`.
 
+Naming: `user_*` files are the author's own photos (not published): `user_RX1RII.ARW` = RX1R II ARW, 42 MP uncompressed;
+`user_X100F_a/b` = X100F JPG / JPG+RAF pair, 24 MP; `user_XT2.JPG` = X-T2 JPG, 24 MP.
+
 ## Bench: `~/Pictures/shutter-test` (real files, release build, M1 Pro, warm file cache)
 
 ```
 file                   kind   preview B   open ms   full ms  thumb ms  exif ms    original  model          lens
-DSC01030.ARW           Arw       829500       1.1      12.1      13.0      2.8   7952x5304  DSC-RX1RM2     -
+user_RX1RII.ARW           Arw       829500       1.1      12.1      13.0      2.8   7952x5304  DSC-RX1RM2     -
     preview 1616x1080 @140962, thumb 404x270
     verify preview: IDENTICAL (829500 B)
     verify Model       match     ours=DSC-RX1RM2 exiftool=DSC-RX1RM2
@@ -50,7 +53,7 @@ DSC01030.ARW           Arw       829500       1.1      12.1      13.0      2.8  
     verify DateTime    match     ours=2018-12-04 09:11:03 exiftool=2018:12:04 09:11:03
     verify Orientation match     ours=1 exiftool=1
     verify Size        match     ours=7952x5304 exiftool=7952x5304
-DSCF0080.JPG           Jpeg    14131213       5.0     144.6     115.1      0.2   6000x4000  X100F          -
+user_X100F_a.JPG           Jpeg    14131213       5.0     144.6     115.1      0.2   6000x4000  X100F          -
     preview 6000x4000 @0, thumb 750x500
     verify Model       match     ours=X100F exiftool=X100F
     verify Lens        match     ours=- exiftool=-
@@ -63,7 +66,7 @@ DSCF0080.JPG           Jpeg    14131213       5.0     144.6     115.1      0.2  
     verify DateTime    match     ours=2017-07-07 18:18:39 exiftool=2017:07:07 18:18:39
     verify Orientation match     ours=1 exiftool=1
     verify Size        match     ours=6000x4000 exiftool=6000x4000
-DSCF0744.JPG           Jpeg    14833873       4.6     147.0     116.7      0.3   6000x4000  X100F          -
+user_X100F_b.JPG           Jpeg    14833873       4.6     147.0     116.7      0.3   6000x4000  X100F          -
     preview 6000x4000 @0, thumb 750x500
     verify Model       match     ours=X100F exiftool=X100F
     verify Lens        match     ours=- exiftool=-
@@ -76,7 +79,7 @@ DSCF0744.JPG           Jpeg    14833873       4.6     147.0     116.7      0.3  
     verify DateTime    match     ours=2018-02-11 08:16:14 exiftool=2018:02:11 08:16:14
     verify Orientation match     ours=1 exiftool=1
     verify Size        match     ours=6000x4000 exiftool=6000x4000
-DSCF0744.RAF           Raf       896387       1.5       9.3       8.5      0.4   6000x4000  X100F          -
+user_X100F_b.RAF           Raf       896387       1.5       9.3       8.5      0.4   6000x4000  X100F          -
     preview 1920x1280 @148, thumb 480x320
     verify preview: IDENTICAL (896387 B)
     verify Model       match     ours=X100F exiftool=X100F
@@ -90,7 +93,7 @@ DSCF0744.RAF           Raf       896387       1.5       9.3       8.5      0.4  
     verify DateTime    match     ours=2018-02-11 08:16:14 exiftool=2018:02:11 08:16:14
     verify Orientation match     ours=1 exiftool=1
     verify Size        match     ours=6000x4000 exiftool=6000x4000
-DSCF0809.JPG           Jpeg    14761544       5.2     132.3     111.2      0.2   6000x4000  X-T2           XF10-24mmF4 R OIS
+user_XT2.JPG           Jpeg    14761544       5.2     132.3     111.2      0.2   6000x4000  X-T2           XF10-24mmF4 R OIS
     preview 6000x4000 @0, thumb 750x500
     verify Model       match     ours=X-T2 exiftool=X-T2
     verify Lens        match     ours=XF10-24mmF4 R OIS exiftool=XF10-24mmF4 R OIS
@@ -236,8 +239,8 @@ API used (all in `rawler-0.8.0/src`):
 
 | File | Camera | Size | MP | `decode_raw_full` ms | RSS after (MB, cumulative peak) |
 |---|---|---|---|---|---|
-| DSC01030.ARW (uncompressed) | RX1R II | 7952x5304 | 42.2 | 846 | 1429 |
-| DSCF0744.RAF (uncompressed) | X100F | 6000x4000 | 24.0 | 366 | 1685 |
+| user_RX1RII.ARW (uncompressed) | RX1R II | 7952x5304 | 42.2 | 846 | 1429 |
+| user_X100F_b.RAF (uncompressed) | X100F | 6000x4000 | 24.0 | 366 | 1685 |
 | 20170114_173532_TFW04723.RAF | X-T2 | 6000x4000 | 24.0 | 384 | 899 |
 | DSC00734.ARW | RX100 III | 5472x3648 | 20.0 | 200 | 1098 |
 | DSCF5760_x100f_lossless_compressed_raw_Temple.RAF | X100F (lossless compressed) | 6000x4000 | 24.0 | 384 | 1119 |
@@ -252,12 +255,12 @@ Only one decode at a time is affordable; cheaper memory would need our own stagi
 Visual check (PNGs under the scratchpad, not in repo):
 - Colour: neutral, no cast; WB and matrix look right on X100F (RAF) and the Sony files.
 - The RAW render is **darker and flatter** than the camera JPEG/embedded preview (no tone curve / baseline exposure / film sim).
-- **X-Trans 100% crop is clearly softer than the camera JPG** (`DSCF0744_crop100_raw-vs-jpg.png`): bilinear X-Trans demosaic
+- **X-Trans 100% crop is clearly softer than the camera JPG** (`user_X100F_b_crop100_raw-vs-jpg.png`): bilinear X-Trans demosaic
   loses fine detail (stone texture, foliage). For zoom-100% on Fuji, a paired JPG is much better than this RAW decode.
   Bayer (Sony) with PPG not yet judged at 100% by eye.
 
-Output files (`/private/tmp/claude-501/s/372909255591/scratchpad/raw-compare/`): `<stem>_preview-vs-raw.png` for each of the 7
-RAWs (left preview, right RAW downscaled) and `DSCF0744_crop100_raw-vs-jpg.png` (1000x700 centre, left RAW, right JPG).
+Output files (kept outside the repo): `<stem>_preview-vs-raw.png` for each of the 7
+RAWs (left preview, right RAW downscaled) and `user_X100F_b_crop100_raw-vs-jpg.png` (1000x700 centre, left RAW, right JPG).
 
 ## Step 6: GPUI spike (`crates/app/examples/big_image_spike.rs`)
 
@@ -270,7 +273,7 @@ RAWs (left preview, right RAW downscaled) and `DSCF0744_crop100_raw-vs-jpg.png` 
   Used on cache eviction (previews outside +-2) and when leaving an image with a full RAW decode.
 - Background work: `cx.background_executor().spawn(..)` awaited inside `cx.spawn_in(window, async move |this, cx| ..)`,
   then `this.update_in(cx, ..)`. Works.
-- 42 MP RAW (user's DSC01030.ARW) decode in the app: 530 ms; swapped in over the preview; 100% shows the full-resolution image.
+- 42 MP RAW (the user RX1R II ARW) decode in the app: 530 ms; swapped in over the preview; 100% shows the full-resolution image.
   Process RSS with the 42 MP image on screen: ~2.0 GB (decode transient + 169 MB CPU buffer + GPU copy).
 - `--auto-cycle 200` RSS trace (previews only, +-2 cache, wrap-around):
   - `~/Pictures/loupe-samples` (6 files): start 99 MB; step 50/100/150/200 = 173 / 173 / 173 / 173 MB. Flat.
@@ -278,11 +281,61 @@ RAWs (left preview, right RAW downscaled) and `DSCF0744_crop100_raw-vs-jpg.png` 
 - Not verified: pan smoothness by hand (no human at the keyboard; drag code is plain mouse-move deltas, redraw per move);
   EXIF orientation is not applied in the spike; `Z`/Space/arrow keys were exercised only through the auto-cycle path
   (arrows) and `--start-100`, not by real key presses.
-- Screenshots: `/private/tmp/claude-501/s/372909255591/scratchpad/spike-100.png`, `.../spike-fit.png` (full-screen captures,
-  contain a user photo and a terminal: do not commit).
+- Screenshots (full-screen captures with a user photo and a terminal) are kept outside the repo.
 
 ## Step 7
 
 fmt, `cargo test --workspace` (8 tests), clippy `-D warnings` and `cargo check --workspace --target x86_64-pc-windows-msvc`
 (including `-p loupe-app --examples`) all pass. CI `build.yml` also builds `big_image_spike` and ships it with
 `loupe-bench.exe` in the Windows artifact.
+
+# Part C
+
+## Tone match (`loupe-media::tone`, histogram matching, no pixel pairs)
+`tone_luts` samples the RAW every 4th px (inner 80%) and the preview fully (inner 80%), matches mid-point CDFs, enforces
+monotonic LUTs. Luma mode = one curve from Rec.709 luma applied to B, G, R. Timings on the full-size image (M1 Pro, release,
+rayon apply):
+
+| image | LUT build | apply |
+|---|---|---|
+| 42 MP (A7R II / user RX1R II) | 5 ms | 5 ms |
+| 24 MP (X-Trans) | 4-5 ms | 3 ms |
+| 20 MP | 3 ms | 2 ms |
+
+Visual check on `*_preview-vs-raw.png` (4 panels: preview | raw | raw+Luma | raw+PerChannel): Luma lands very close to
+the camera JPEG on the Sony files (sky, greens) with no cast. PerChannel also matches colour balance but on a Fuji JPG
+(film simulation) it pulls a warm/olive cast into the RAW; Luma is the safer default.
+
+## Sony sharpness at 100%
+`user_RX1RII` and `a7r2_14-bit-compressed` 1:1 centre crops (1000x700), rawler + Luma tone vs macOS `sips` decode (both
+7952x5304) produced as `*_crop100_rawler-vs-apple.png` (outside the repo, for visual judgement).
+
+## Memory (200 auto-cycle steps, 40 files, cache radius 2, so eviction really happens)
+`phys_footprint` via `proc_pid_rusage` (RSS in brackets), start -> end:
+
+| run | start | step 100 | step 200 |
+|---|---|---|---|
+| RAW previews, drop | 71 MB (RSS 109) | 487 (460) | 363 (318) |
+| RAW previews, `--no-drop` | 68 (107) | 1248 (1222) | 1886 (1860) |
+| 24 MP JPEG full size, drop | 80 (115) | 934 (903) | 934 (904) |
+| 24 MP JPEG full size, `--no-drop` | 115 (152) | 9083 (2855) | 17484 (2718) |
+
+Both controls climb, so the metric can fail. With `drop_image` memory plateaus (and falls); without it the full-size run
+reaches 17 GB of footprint while RSS stays near 3 GB (RSS is blind to compressed/GPU memory; use footprint).
+
+## Orientation
+Copies with `Orientation=6/8` (ARW from a CC0 sample, X100F JPG): `read_info` returns 6/6/8/8 (matches exiftool). The spike
+applies the orientation from `read_info` to previews and the RAW full image; `rot6.ARW` shows upright in fit mode.
+Finding: in gpui-pre 0.3.11 `img().size_full().object_fit(Contain)` shows a portrait image cropped (cover-like) in a
+landscape window. The spike now computes the fit box by hand (absolute `img` with explicit size); the real viewer must too.
+
+## Licenses (`cargo tree -e normal`, 581 unique crates)
+MIT / Apache-2.0 / Zlib / BSD / Unicode-3.0 / Unlicense / 0BSD / CC0-1.0 (`notify`) / BSL-1.0 (`ryu`, dual with Apache-2.0)
+dominate. Flags: `rawler` **LGPL-2.1** (expected, text in `LICENSES/LGPL-2.1.txt`); `option-ext` **MPL-2.0** (file-level
+copyleft, unmodified, fine). No GPL/AGPL and no unknown licenses.
+
+## Pre-publish hygiene
+Current tree scrubbed of the author's photo names and scratch paths. Secret scan: gitleaks not installed; grep over
+`git log -p --all` for key/secret/token/password/private-key found only a plan sentence about doing the scan. Only
+`crates/media/tests/fixtures/*` (CC0 truncated raw.pixls.us files) are committed as images. Note: git history of earlier
+commits still contains the author's photo file names in `docs/` (names only, no image data).

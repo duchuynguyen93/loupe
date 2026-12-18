@@ -3723,6 +3723,7 @@ version = "0.1.0"
 dependencies = [
  "gpui-kit",
  "image",
+ "libc",
  "loupe-media",
 ]
 
@@ -3745,6 +3746,7 @@ version = "0.1.0"
 dependencies = [
  "kamadak-exif",
  "rawler",
+ "rayon",
  "thiserror 2.0.21",
  "zune-core 0.5.5",
  "zune-jpeg 0.5.17",
