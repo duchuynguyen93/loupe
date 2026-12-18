@@ -1,0 +1,15 @@
+[package]
+name = "loupe-media"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror = "2"
+zune-core = "0.5"
+zune-jpeg = "0.5"
+kamadak-exif = "0.6"
