@@ -1,0 +1,17 @@
+/target
+*.log
+.DS_Store
+
+# Photos never go into the repo (it is public). Small fixtures are re-included below.
+*.ARW
+*.arw
+*.RAF
+*.raf
+*.JPG
+*.jpg
+*.jpeg
+*.HIF
+*.heic
+*.xmp
+!/crates/media/tests/fixtures/
+!/crates/media/tests/fixtures/*
