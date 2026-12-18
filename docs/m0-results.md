@@ -206,3 +206,83 @@ Columns: `open ms` = find preview + read bytes; `full ms` = decode the whole pre
 - Windows: `cargo check --workspace --target x86_64-pc-windows-msvc` passes; the bench prints `peak RSS: n/a` there.
 - Not tested: portrait (Orientation 6/8) files, none of the samples is rotated. Orientation transforms are covered by a
   unit test on a synthetic 3x2 image.
+
+---
+
+# M0 part B results (2026-12-18)
+
+## Step 4: RAW full decode (`loupe-media`, feature `raw-decode`, on by default)
+
+`rawler 0.8.0` (LGPL-2.1, https://github.com/dnglab/dnglab). Pure Rust: `cargo tree -p loupe-media -e build,normal`
+has no cc/cmake/bindgen/pkg-config/ring/rustls/ureq. Crates added by the feature: 143 unique in the media tree with
+it vs 13 without = **130 added** (rawler pulls rayon, image, jxl-oxide, chrono, ...).
+
+API used (all in `rawler-0.8.0/src`):
+- `lib.rs: decode_file(path) -> RawImage` (decoders for ARW, RAF incl. X-Trans and compressed RAF).
+- `imgop/develop.rs: RawDevelop::default().develop_intermediate(&RawImage) -> Intermediate`
+  (`ThreeColor(Color2D<f32,3>)` for our cameras).
+- Pipeline `RawDevelop` default steps: Rescale (black/white level) -> Demosaic -> FujiRotate -> CropActiveArea ->
+  WhiteBalance (camera WB coeffs) -> Calibrate (camera colour matrix, D65 preferred, Bradford adaptation otherwise,
+  to sRGB) -> CropDefault -> SRgb (sRGB gamma 2.4 piecewise). Output is f32 in 0..1.
+- Demosaic: **Bayer = PPG** (`imgop/sensor/bayer/ppg.rs`), 4-colour Bayer = bilinear, **X-Trans = bilinear**
+  (`XTransBilinearDemosaic`, `imgop/sensor/xtrans`). No tone curve, no baseline exposure, no sharpening, no film simulation.
+- Multithreaded through rayon inside rawler (gamma, matrix, parts of demosaic).
+- `loupe_media::decode_raw_full(path, &AtomicBool) -> Result<Bgra, MediaError>`: f32 -> u8 BGRA, cropped size,
+  orientation NOT applied. Cancel is checked before decode, between decode and develop, and between develop and
+  conversion only (rawler has no cancel hook inside a stage). Panics inside rawler (it still has `todo!()` /
+  `unimplemented!()` for exotic sensors) are caught and returned as `MediaError::Decode`. New variant `MediaError::Cancelled`.
+
+## `loupe-bench --raw [--raw-png <outdir>]` (release, M1 Pro)
+
+| File | Camera | Size | MP | `decode_raw_full` ms | RSS after (MB, cumulative peak) |
+|---|---|---|---|---|---|
+| DSC01030.ARW (uncompressed) | RX1R II | 7952x5304 | 42.2 | 846 | 1429 |
+| DSCF0744.RAF (uncompressed) | X100F | 6000x4000 | 24.0 | 366 | 1685 |
+| 20170114_173532_TFW04723.RAF | X-T2 | 6000x4000 | 24.0 | 384 | 899 |
+| DSC00734.ARW | RX100 III | 5472x3648 | 20.0 | 200 | 1098 |
+| DSCF5760_x100f_lossless_compressed_raw_Temple.RAF | X100F (lossless compressed) | 6000x4000 | 24.0 | 384 | 1119 |
+| RAW_SONY_RX10M3.ARW | RX10 III | 5472x3648 | 20.0 | 187 | 1143 |
+| a7r2_14-bit-compressed.ARW | A7R II (compressed) | 7952x5304 | 42.2 | 614 | 1996 |
+
+(Two runs, one per folder, so RSS is the peak of that process so far.) All 7 decode; sizes equal the EXIF size
+(cropped). Far under the 3 s target. **Peak memory is the issue: ~1-2 GB** during develop because rawler works in
+f32 and clones the RawImage (42 MP: u16 -> f32 -> mono f32 -> RGB f32 = ~500 MB for the RGB alone). Output BGRA is 169 MB.
+Only one decode at a time is affordable; cheaper memory would need our own staging (not done, out of scope).
+
+Visual check (PNGs under the scratchpad, not in repo):
+- Colour: neutral, no cast; WB and matrix look right on X100F (RAF) and the Sony files.
+- The RAW render is **darker and flatter** than the camera JPEG/embedded preview (no tone curve / baseline exposure / film sim).
+- **X-Trans 100% crop is clearly softer than the camera JPG** (`DSCF0744_crop100_raw-vs-jpg.png`): bilinear X-Trans demosaic
+  loses fine detail (stone texture, foliage). For zoom-100% on Fuji, a paired JPG is much better than this RAW decode.
+  Bayer (Sony) with PPG not yet judged at 100% by eye.
+
+Output files (`/private/tmp/claude-501/s/372909255591/scratchpad/raw-compare/`): `<stem>_preview-vs-raw.png` for each of the 7
+RAWs (left preview, right RAW downscaled) and `DSCF0744_crop100_raw-vs-jpg.png` (1000x700 centre, left RAW, right JPG).
+
+## Step 6: GPUI spike (`crates/app/examples/big_image_spike.rs`)
+
+- Window opened and worked on this Mac. `RenderImage::new(vec![image::Frame::new(RgbaImage)])` with our BGRA bytes shows
+  correct colours (no swap). `img(ImageSource::Render(arc))`; fit = `size_full().object_fit(Contain)`; 100% = absolute
+  `img` of `px/scale_factor` size with `left/top` from the pan vector, in an `overflow_hidden` container.
+- **Atlas release API: `App::drop_image(&mut self, image: Arc<RenderImage>, current_window: Option<&mut Window>)`**
+  (`gpui-pre-0.3.11/src/app.rs:3224`), which calls `Window::drop_image(&mut self, Arc<RenderImage>)`
+  (`window.rs:5402`, removes every frame from `sprite_atlas`). Inside a view `cx.drop_image(img, Some(window))` works.
+  Used on cache eviction (previews outside +-2) and when leaving an image with a full RAW decode.
+- Background work: `cx.background_executor().spawn(..)` awaited inside `cx.spawn_in(window, async move |this, cx| ..)`,
+  then `this.update_in(cx, ..)`. Works.
+- 42 MP RAW (user's DSC01030.ARW) decode in the app: 530 ms; swapped in over the preview; 100% shows the full-resolution image.
+  Process RSS with the 42 MP image on screen: ~2.0 GB (decode transient + 169 MB CPU buffer + GPU copy).
+- `--auto-cycle 200` RSS trace (previews only, +-2 cache, wrap-around):
+  - `~/Pictures/loupe-samples` (6 files): start 99 MB; step 50/100/150/200 = 173 / 173 / 173 / 173 MB. Flat.
+  - `~/Pictures/shutter-test` (5 files incl. 24 MP JPGs): start 187 MB; 377 / 377 / 377 / 377 MB. Flat.
+- Not verified: pan smoothness by hand (no human at the keyboard; drag code is plain mouse-move deltas, redraw per move);
+  EXIF orientation is not applied in the spike; `Z`/Space/arrow keys were exercised only through the auto-cycle path
+  (arrows) and `--start-100`, not by real key presses.
+- Screenshots: `/private/tmp/claude-501/s/372909255591/scratchpad/spike-100.png`, `.../spike-fit.png` (full-screen captures,
+  contain a user photo and a terminal: do not commit).
+
+## Step 7
+
+fmt, `cargo test --workspace` (8 tests), clippy `-D warnings` and `cargo check --workspace --target x86_64-pc-windows-msvc`
+(including `-p loupe-app --examples`) all pass. CI `build.yml` also builds `big_image_spike` and ships it with
+`loupe-bench.exe` in the Windows artifact.
