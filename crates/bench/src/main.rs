@@ -1,10 +1,12 @@
 //! `loupe-bench <dir> [--verify]`: times preview open, JPEG decode, thumb decode and EXIF on every
 //! ARW/RAF/JPG in a folder. `--verify` compares against `exiftool` (byte-exact preview + EXIF fields).
+//! `--load` instead times the M1 loaders (`load_screen`, `load_thumb`, `load_full`) per RAW/JPG shot.
 //! `--raw` also times full RAW decode; `--raw-png <outdir>` (implies `--raw`) writes preview-vs-RAW PNGs.
 
 #![allow(clippy::print_stdout, reason = "CLI tool, the table is the output")]
 #![allow(clippy::print_stderr, reason = "CLI tool")]
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
@@ -13,7 +15,7 @@ use std::sync::atomic::AtomicBool;
 
 use loupe_media::{
     Bgra, FileKind, ShotInfo, ToneMode, apply_luts, decode_jpeg, decode_raw_full, find_preview,
-    kind_of, read_info, read_preview_bytes, tone_luts,
+    kind_of, load_full, load_screen, load_thumb, read_info, read_preview_bytes, tone_luts,
 };
 
 const THUMB_SIDE: u32 = 320;
@@ -26,12 +28,14 @@ fn main() {
     let mut dir = None;
     let mut verify = false;
     let mut raw = false;
+    let mut load = false;
     let mut raw_png: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--verify" => verify = true,
             "--raw" => raw = true,
+            "--load" => load = true,
             "--raw-png" => {
                 raw = true;
                 raw_png = args.next().map(PathBuf::from);
@@ -44,7 +48,7 @@ fn main() {
         }
     }
     let Some(dir) = dir else {
-        eprintln!("usage: loupe-bench <dir> [--verify] [--raw] [--raw-png <outdir>]");
+        eprintln!("usage: loupe-bench <dir> [--verify] [--raw] [--raw-png <outdir>] [--load]");
         std::process::exit(2);
     };
     let mut files: Vec<PathBuf> = match std::fs::read_dir(&dir) {
@@ -59,6 +63,9 @@ fn main() {
         }
     };
     files.sort();
+    if load {
+        std::process::exit(load_section(&files));
+    }
 
     println!(
         "{:<22} {:<5} {:>10} {:>9} {:>9} {:>9} {:>8} {:>11}  {:<14} lens",
@@ -500,4 +507,96 @@ fn write_pngs(path: &Path, raw: &Bgra, dir: &Path, files: &[PathBuf]) -> Result<
         );
     }
     Ok(())
+}
+
+/// RAW and/or JPEG files of one shot (same directory, same lowercase stem).
+#[derive(Default)]
+struct BenchShot {
+    raw: Option<PathBuf>,
+    jpeg: Option<PathBuf>,
+}
+
+const SCREEN_SIDE: u32 = 2560;
+
+/// `--load`: time the three loaders per shot. Returns the number of failures.
+fn load_section(files: &[PathBuf]) -> i32 {
+    let mut shots: BTreeMap<String, BenchShot> = BTreeMap::new();
+    for p in files {
+        let key = p
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let shot = shots.entry(key).or_default();
+        if kind_of(p) == FileKind::Jpeg {
+            shot.jpeg = Some(p.clone());
+        } else {
+            shot.raw = Some(p.clone());
+        }
+    }
+    println!(
+        "{:<44} {:>9} {:<16} {:>10} {:>11} {:>8} {:>10} {:>9} {:<10} {:>10}",
+        "shot",
+        "screen ms",
+        "source",
+        "screen px",
+        "original",
+        "thumb ms",
+        "thumb px",
+        "full ms",
+        "source",
+        "full px"
+    );
+    let cancel = AtomicBool::new(false);
+    let mut failures = 0;
+    for shot in shots.values() {
+        let (raw, jpeg) = (shot.raw.as_deref(), shot.jpeg.as_deref());
+        let label = match (raw, jpeg) {
+            (Some(r), Some(j)) => format!("{} + {}", name_of(r), name_of(j)),
+            (Some(p), None) | (None, Some(p)) => name_of(p),
+            (None, None) => continue,
+        };
+        let t = Instant::now();
+        let screen = match load_screen(raw, jpeg, SCREEN_SIDE) {
+            Ok(s) => s,
+            Err(e) => {
+                println!("{label:<44} screen ERROR {e}");
+                failures += 1;
+                continue;
+            }
+        };
+        let screen_ms = ms(t);
+        let t = Instant::now();
+        let thumb = load_thumb(raw, jpeg, THUMB_SIDE);
+        let thumb_ms = ms(t);
+        let t = Instant::now();
+        let full = load_full(raw, jpeg, &screen.bgra, &cancel);
+        let full_ms = ms(t);
+        let px = |b: &Bgra| format!("{}x{}", b.width, b.height);
+        let orig = match (screen.orig_w, screen.orig_h) {
+            (Some(w), Some(h)) => format!("{w}x{h}"),
+            _ => "?".into(),
+        };
+        let (thumb_px, thumb_err) = match &thumb {
+            Ok(b) => (px(b), None),
+            Err(e) => ("-".into(), Some(e.to_string())),
+        };
+        let (full_src, full_px, full_err) = match &full {
+            Ok(f) => (format!("{:?}", f.source), px(&f.bgra), None),
+            Err(e) => ("-".into(), "-".into(), Some(e.to_string())),
+        };
+        println!(
+            "{label:<44} {screen_ms:>9.1} {:<16} {:>10} {orig:>11} {thumb_ms:>8.1} {thumb_px:>10} {full_ms:>9.1} {full_src:<10} {full_px:>10}",
+            format!("{:?}", screen.source),
+            px(&screen.bgra),
+        );
+        for e in [thumb_err, full_err].into_iter().flatten() {
+            println!("    ERROR {e}");
+            failures += 1;
+        }
+    }
+    match peak_rss_mb() {
+        Some(mb) => println!("peak RSS: {mb:.0} MB"),
+        None => println!("peak RSS: n/a"),
+    }
+    failures
 }
