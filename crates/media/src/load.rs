@@ -3,6 +3,7 @@
 
 use std::fs::File;
 use std::io::Read;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -66,6 +67,13 @@ fn check(cancel: &AtomicBool) -> Result<(), MediaError> {
     }
 }
 
+/// Run a load, turning a decoder panic into an error. Callers run on background threads where
+/// an unwinding panic would hang the job or abort the app.
+fn guarded<T>(job: impl FnOnce() -> Result<T, MediaError>) -> Result<T, MediaError> {
+    catch_unwind(AssertUnwindSafe(job))
+        .unwrap_or_else(|_| Err(MediaError::Decode("decoder panicked on this file".into())))
+}
+
 fn read_all(path: &Path) -> Result<Vec<u8>, MediaError> {
     Ok(std::fs::read(path)?)
 }
@@ -87,6 +95,14 @@ fn no_source() -> MediaError {
 /// # Errors
 /// I/O, format or decode errors from the file; `Format` when both paths are `None`.
 pub fn load_screen(
+    raw: Option<&Path>,
+    jpeg: Option<&Path>,
+    max_side: u32,
+) -> Result<Screen, MediaError> {
+    guarded(|| screen_unguarded(raw, jpeg, max_side))
+}
+
+fn screen_unguarded(
     raw: Option<&Path>,
     jpeg: Option<&Path>,
     max_side: u32,
@@ -132,6 +148,15 @@ fn oriented_size(info: &ShotInfo) -> (Option<u32>, Option<u32>) {
 /// `Cancelled`, I/O or decode errors; `Unsupported` for a RAW-only shot in a build without the
 /// `raw-decode` feature; `Format` when both paths are `None`.
 pub fn load_full(
+    raw: Option<&Path>,
+    jpeg: Option<&Path>,
+    preview: &Bgra,
+    cancel: &AtomicBool,
+) -> Result<Full, MediaError> {
+    guarded(|| full_unguarded(raw, jpeg, preview, cancel))
+}
+
+fn full_unguarded(
     raw: Option<&Path>,
     jpeg: Option<&Path>,
     preview: &Bgra,
@@ -191,6 +216,14 @@ fn full_from_raw(_raw: &Path, _preview: &Bgra, _cancel: &AtomicBool) -> Result<F
 /// # Errors
 /// I/O, format or decode errors; `Format` when both paths are `None`.
 pub fn load_thumb(
+    raw: Option<&Path>,
+    jpeg: Option<&Path>,
+    max_side: u32,
+) -> Result<Bgra, MediaError> {
+    guarded(|| thumb_unguarded(raw, jpeg, max_side))
+}
+
+fn thumb_unguarded(
     raw: Option<&Path>,
     jpeg: Option<&Path>,
     max_side: u32,
@@ -354,6 +387,13 @@ mod tests {
             load_full(None, Some(&p), &preview, &cancel),
             Err(MediaError::Cancelled)
         ));
+    }
+
+    #[test]
+    fn a_panicking_load_becomes_an_error() {
+        let r: Result<(), MediaError> = guarded(|| panic!("boom"));
+        assert!(matches!(r, Err(MediaError::Decode(_))));
+        assert!(matches!(guarded(|| Ok(1)), Ok(1)));
     }
 
     #[test]

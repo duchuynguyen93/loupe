@@ -48,11 +48,21 @@ impl ThumbCache {
         }
     }
 
-    /// Add a thumbnail; returns the images of the entries evicted to stay within the limit.
+    /// Forget a failed load of `id`, so that it is tried again.
+    pub fn forget_failed(&mut self, id: ShotId) {
+        if matches!(self.map.get(&id), Some((Thumb::Failed, _))) {
+            self.map.remove(&id);
+        }
+    }
+
+    /// Add a thumbnail; returns the images to release: the one it replaces and those of the
+    /// entries evicted to stay within the limit.
     pub fn insert(&mut self, id: ShotId, thumb: Thumb) -> Vec<Arc<RenderImage>> {
         self.tick += 1;
-        self.map.insert(id, (thumb, self.tick));
         let mut evicted = Vec::new();
+        if let Some((Thumb::Ready(old), _)) = self.map.insert(id, (thumb, self.tick)) {
+            evicted.push(old.image);
+        }
         while self.map.len() > MAX_THUMBS {
             let Some(oldest) = self
                 .map
@@ -209,6 +219,26 @@ mod tests {
         assert!(c.contains(ShotId(0)));
         assert!(!c.contains(ShotId(1)));
         assert!(c.contains(ShotId(9999)));
+    }
+
+    #[test]
+    fn replacing_returns_the_old_image() {
+        let mut c = ThumbCache::default();
+        assert!(c.insert(ShotId(1), Thumb::Ready(img())).is_empty());
+        assert_eq!(c.insert(ShotId(1), Thumb::Ready(img())).len(), 1);
+        assert_eq!(c.insert(ShotId(1), Thumb::Failed).len(), 1);
+        assert!(c.insert(ShotId(1), Thumb::Ready(img())).is_empty());
+    }
+
+    #[test]
+    fn only_failed_entries_are_forgotten() {
+        let mut c = ThumbCache::default();
+        c.insert(ShotId(1), Thumb::Failed);
+        c.insert(ShotId(2), Thumb::Ready(img()));
+        c.forget_failed(ShotId(1));
+        c.forget_failed(ShotId(2));
+        assert!(!c.contains(ShotId(1)));
+        assert!(c.contains(ShotId(2)));
     }
 
     #[test]

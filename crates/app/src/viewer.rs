@@ -281,6 +281,7 @@ impl Viewer {
             .ok();
         }));
         self.center_strip(window);
+        self.retry_failed();
         self.pump_screens(window, cx);
         self.pump_thumbs(window, cx);
         self.update_title(window);
@@ -293,6 +294,17 @@ impl Viewer {
             ));
         }
         cx.notify();
+    }
+
+    /// Selecting a shot whose load failed tries again: the file may have been still copying.
+    fn retry_failed(&mut self) {
+        let Some(id) = self.current_shot().map(|s| s.id) else {
+            return;
+        };
+        if matches!(self.screens.get(&id), Some(ScreenState::Failed(_))) {
+            self.screens.remove(&id);
+        }
+        self.thumbs.forget_failed(id);
     }
 
     fn update_title(&self, window: &mut Window) {
@@ -473,7 +485,17 @@ impl Viewer {
     }
 
     pub fn goto(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.step(|n| n.goto(i), window, cx);
+        if i != self.nav.index() {
+            self.step(|n| n.goto(i), window, cx);
+            return;
+        }
+        // Clicking the current cell again only retries what failed.
+        self.retry_failed();
+        self.full_failed = false;
+        self.pump_screens(window, cx);
+        self.pump_thumbs(window, cx);
+        self.maybe_request_full(window, cx);
+        cx.notify();
     }
 
     /// Image-covered stage plus panels, wired to input.
