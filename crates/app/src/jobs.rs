@@ -85,7 +85,10 @@ impl Viewer {
                 Ok(s) => Self::screen_state(s),
                 Err(e) => ScreenState::Failed(e.to_string()),
             };
-            self.screens.insert(id, state);
+            // A job from before the folder was reopened may have filled this id already.
+            if let Some(ScreenState::Ready(old)) = self.screens.insert(id, state) {
+                cx.drop_image(old.img.image, Some(window));
+            }
         }
         if self.current_shot().is_some_and(|s| s.id == id) {
             self.apply_start_zoom(window);
@@ -177,11 +180,14 @@ impl Viewer {
         match result {
             Ok(full) if is_current => match Img::from_bgra(full.bgra) {
                 Some(img) => {
-                    self.full = Some(FullData {
+                    let new = FullData {
                         id,
                         img,
                         source: full.source,
-                    });
+                    };
+                    if let Some(old) = self.full.replace(new) {
+                        cx.drop_image(old.img.image, Some(window));
+                    }
                 }
                 None => self.full_failed = true,
             },
