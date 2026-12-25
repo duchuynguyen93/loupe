@@ -4,6 +4,8 @@ A fast photo viewer and culler for photographers (Windows 11 + macOS). Opens RAW
 instantly through their embedded JPEG, lets you rate / label / pick / reject from the keyboard and writes the result
 to XMP sidecars that Lightroom and Capture One read.
 
+**[User guide](docs/USER_GUIDE.md)**
+
 Status: **M1b** (viewer UI: browse, zoom, EXIF, filmstrip). Rating, XMP, grid and compare come later; see `docs/plans/v1.md`.
 
 ## Layout
