@@ -67,15 +67,35 @@ pub fn read_info(path: &Path) -> Result<ShotInfo, MediaError> {
         }
         FileKind::Jpeg => {
             let head = read_prefix(&mut file, JPEG_PREFIX)?;
-            let mut info = info_from_exif(&exif_from_jpeg(&head)?);
-            if info.width.is_none() || info.height.is_none() {
-                let (w, h) = jpeg_dimensions(&head)?;
-                info.width = Some(w);
-                info.height = Some(h);
-            }
-            Ok(info)
+            let cut = head.len() as u64 == JPEG_PREFIX;
+            jpeg_info(&head, cut)
         }
         FileKind::Other => Err(MediaError::Format("unsupported file kind".into())),
+    }
+}
+
+/// Shooting info of a JPEG from its first bytes; `cut` says the file goes on after them.
+/// A JPEG without EXIF (screenshot, stripped metadata) is not an error: only its size is known.
+fn jpeg_info(head: &[u8], cut: bool) -> Result<ShotInfo, MediaError> {
+    let mut info = match Reader::new().read_from_container(&mut Cursor::new(head)) {
+        Ok(exif) => info_from_exif(&exif),
+        Err(exif::Error::NotFound(_)) => no_exif_info(),
+        // Without EXIF the reader scans on to the end marker, which a cut prefix never reaches.
+        Err(exif::Error::InvalidFormat("Broken JPEG file")) if cut => no_exif_info(),
+        Err(e) => return Err(exif_err(e)),
+    };
+    if info.width.is_none() || info.height.is_none() {
+        let (w, h) = jpeg_dimensions(head)?;
+        info.width = Some(w);
+        info.height = Some(h);
+    }
+    Ok(info)
+}
+
+fn no_exif_info() -> ShotInfo {
+    ShotInfo {
+        orientation: 1,
+        ..ShotInfo::default()
     }
 }
 
@@ -209,4 +229,39 @@ pub(crate) fn exif_thumbnail(bytes: &[u8]) -> Option<Vec<u8>> {
     // Offsets are relative to the TIFF header, which is where `buf()` starts.
     let end = start.checked_add(len)?;
     exif.buf().get(start..end).map(<[u8]>::to_vec)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jpeg_encoder::{ColorType, Encoder};
+
+    /// A JPEG with a JFIF header only: no APP1, so no EXIF.
+    fn plain_jpeg() -> Vec<u8> {
+        let data = vec![128u8; 16 * 8 * 3];
+        let mut out = Vec::new();
+        Encoder::new(&mut out, 90)
+            .encode(&data, 16, 8, ColorType::Rgb)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn a_jpeg_without_exif_still_has_its_size() {
+        let info = jpeg_info(&plain_jpeg(), false).unwrap();
+        assert_eq!((info.width, info.height), (Some(16), Some(8)));
+        assert_eq!(info.orientation, 1);
+        assert_eq!(info.model, None);
+    }
+
+    #[test]
+    fn a_cut_prefix_without_exif_is_fine_but_a_broken_file_is_not() {
+        let mut jpeg = plain_jpeg();
+        jpeg.truncate(jpeg.len() - 2); // no end marker
+        let info = jpeg_info(&jpeg, true).unwrap();
+        assert_eq!((info.width, info.height), (Some(16), Some(8)));
+        assert!(jpeg_info(&jpeg, false).is_err());
+        assert!(jpeg_info(b"\xff\xd8\xff", true).is_err());
+        assert!(jpeg_info(b"not a jpeg", false).is_err());
+    }
 }
